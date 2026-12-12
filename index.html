@@ -473,7 +473,8 @@ async function buildPngBlob() {
   });
   const c = document.createElement('canvas');
   const ctx = c.getContext('2d');
-  const font = (bold, size) => `${bold ? 'bold ' : ''}${size}px Tahoma, "Leelawadee UI", "Segoe UI", sans-serif`;
+  const font = (bold, size) => `${bold ? 'bold ' : ''}${size}px "Leelawadee UI", Tahoma, "Noto Sans Thai", "Segoe UI", sans-serif`;
+  const FULL = W - 2 * M;
 
   // compute heights
   const rowH = rowsData.map(r => {
@@ -489,11 +490,20 @@ async function buildPngBlob() {
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
   ctx.fillStyle = '#1f2933'; ctx.strokeStyle = '#000'; ctx.textBaseline = 'middle';
 
-  const text = (t, x, y, opts = {}) => { ctx.font = font(opts.bold, opts.size || 17); ctx.textAlign = opts.align || 'left'; ctx.fillText(t, x, y); };
+  // Always draw left-aligned at a computed x, so no reliance on ctx.textAlign. Shrink text to fit `max` px if given.
+  const text = (t, x, y, opts = {}) => {
+    let size = opts.size || 17;
+    ctx.font = font(opts.bold, size);
+    if (opts.max) while (size > 11 && ctx.measureText(t).width > opts.max) { size -= 1; ctx.font = font(opts.bold, size); }
+    const w = ctx.measureText(t).width;
+    const left = opts.align === 'center' ? x - w / 2 : opts.align === 'right' ? x - w : x;
+    ctx.textAlign = 'left';
+    ctx.fillText(t, left, y);
+  };
   const box = (x, y, w, h) => ctx.strokeRect(x, y, w, h);
 
   let y = M;
-  text('ฟอร์มสั่งซื้อของ บริษัท โฮมฟิกส์ คอนสตรัคชั่น จำกัด', W / 2, y + 18, { bold: true, size: 24, align: 'center' });
+  text('ฟอร์มสั่งซื้อของ บริษัท โฮมฟิกส์ คอนสตรัคชั่น จำกัด', W / 2, y + 18, { bold: true, size: 24, align: 'center', max: FULL });
   y += 44;
   const hdr = [
     ['ไซต์งาน', pr.project || '', 'วันที่สั่ง', thDate(pr.orderDate)],
@@ -502,10 +512,10 @@ async function buildPngBlob() {
     ['เลขที่ PR', pr.prNo || '-', '', ''],
   ];
   hdr.forEach(r => {
-    text(r[0], M + 6, y + 17, { bold: true });
-    text(r[1], M + 120, y + 17);
-    text(r[2], colX[3] + 10, y + 17, { bold: true });
-    text(r[3], colX[4] + 10, y + 17);
+    text(r[0], M + 6, y + 17, { bold: true, max: 90 });
+    text(r[1], M + 120, y + 17, { max: colX[3] - 10 - (M + 120) });
+    text(r[2], colX[3] + 10, y + 17, { bold: true, max: 100 });
+    text(r[3], colX[4] + 10, y + 17, { max: W - M - (colX[4] + 10) });
     y += 34;
   });
   y += 6;
@@ -530,12 +540,12 @@ async function buildPngBlob() {
   // footer
   y += 16;
   const remark = (pr.remark ? pr.remark : '') + (pr.prNo ? '' : '');
-  text('REMARK  ' + remark, M, y + 14); y += 30;
-  text('รายละเอียดงาน  ' + (pr.prNo ? 'เลขที่ PR: ' + pr.prNo : ''), M, y + 14); y += 30;
-  text((pr.recv === 'ไปรับเอง' ? '☑ ' : '☐ ') + 'ไปรับเอง    ผู้รับ ....................................', M, y + 14); y += 30;
-  text((pr.recv === 'ร้านจัดส่ง' ? '☑ ' : '☐ ') + 'ร้านจัดส่ง   เที่ยวส่ง ..............................', M, y + 14); y += 40;
-  text('ผู้ขอ ..............................................', M, y + 14);
-  text('ผู้อนุมัติ ..............................................', W - M, y + 14, { align: 'right' });
+  text('REMARK  ' + remark, M, y + 14, { max: FULL }); y += 30;
+  text('รายละเอียดงาน  ' + (pr.prNo ? 'เลขที่ PR: ' + pr.prNo : ''), M, y + 14, { max: FULL }); y += 30;
+  text((pr.recv === 'ไปรับเอง' ? '☑ ' : '☐ ') + 'ไปรับเอง    ผู้รับ ....................................', M, y + 14, { max: FULL }); y += 30;
+  text((pr.recv === 'ร้านจัดส่ง' ? '☑ ' : '☐ ') + 'ร้านจัดส่ง   เที่ยวส่ง ..............................', M, y + 14, { max: FULL }); y += 40;
+  text('ผู้ขอ ..............................................', M, y + 14, { max: 420 });
+  text('ผู้อนุมัติ ..............................................', W - M, y + 14, { align: 'right', max: 420 });
 
   return await new Promise(res => c.toBlob(res, 'image/png'));
 }
