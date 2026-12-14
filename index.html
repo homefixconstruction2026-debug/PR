@@ -38,6 +38,13 @@
   .chk { display:flex; gap:6px; align-items:center; font-size:13px; color:var(--muted); }
   .note { color:var(--muted); font-size:12px; margin-top:8px; line-height:1.5; }
   .toast { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); background:#1f2933; color:#fff; padding:10px 16px; border-radius:8px; display:none; }
+  /* ---------- dropdown panel for material / unit / name / allocation inputs ---------- */
+  .combo { position:fixed; z-index:50; background:#fff; border:1px solid #c9d3df; border-radius:10px; box-shadow:0 10px 30px rgba(15,23,42,.22); overflow:auto; -webkit-overflow-scrolling:touch; }
+  .combo div { padding:11px 14px; font-size:16px; line-height:1.35; color:#1f2933; border-bottom:1px solid #eef2f6; cursor:pointer; }
+  .combo div:last-child { border-bottom:none; }
+  .combo div:active { background:#eaf3fc; }
+  .combo div.empty { color:#667085; font-style:italic; cursor:default; }
+
   /* ---------- PR number, history dialog ---------- */
   .card-head { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
   .card-head h2 { margin:0; }
@@ -132,14 +139,14 @@
       <div class="lbl req">โครงการ / ไซต์งาน</div>
       <div><select class="inp" id="project"></select></div>
       <div class="lbl">ผู้ขอ / วิศวกร</div>
-      <div><input class="inp" data-f="requester" list="reqList" placeholder="เลือกหรือพิมพ์ชื่อเอง"></div>
+      <div><input class="inp" data-f="requester" data-combo="reqList" autocomplete="off" placeholder="เลือกหรือพิมพ์ชื่อเอง"></div>
       <div class="lbl">วันที่ขอ</div>
       <div><input class="inp" type="date" data-f="orderDate"></div>
 
       <div class="lbl">วันที่ต้องการของ</div>
       <div><input class="inp" type="date" data-f="requiredDate"></div>
       <div class="lbl">งวดงาน</div>
-      <div><input class="inp" data-f="alloc" list="allocList" placeholder="เลือกหรือพิมพ์เอง"></div>
+      <div><input class="inp" data-f="alloc" data-combo="allocList" autocomplete="off" placeholder="เลือกหรือพิมพ์เอง"></div>
 
       <div class="lbl">ผู้รับของ</div>
       <div><input class="inp" data-f="receiver"></div>
@@ -355,9 +362,9 @@ function renderLines() {
   $('#lines').innerHTML = pr.lines.map((l, i) => `
     <tr>
       <td style="text-align:center" data-label="ลำดับ">${i + 1}</td>
-      <td data-label="รายการวัสดุ"><input class="inp" list="matList" data-i="${i}" data-k="name" value="${esc(l.name)}" placeholder="พิมพ์เพื่อค้นหาวัสดุ" autocomplete="off"></td>
+      <td data-label="รายการวัสดุ"><input class="inp" data-combo="matList" data-i="${i}" data-k="name" value="${esc(l.name)}" placeholder="พิมพ์เพื่อค้นหาวัสดุ" autocomplete="off"></td>
       <td data-label="จำนวน"><input class="inp" type="number" inputmode="decimal" step="any" min="0" data-i="${i}" data-k="qty" value="${l.qty}"></td>
-      <td data-label="หน่วย"><input class="inp" list="unitList" autocomplete="off" data-i="${i}" data-k="unit" value="${esc(l.unit)}"></td>
+      <td data-label="หน่วย"><input class="inp" data-combo="unitList" autocomplete="off" data-i="${i}" data-k="unit" value="${esc(l.unit)}"></td>
       <td data-label="หมายเหตุ"><input class="inp" data-i="${i}" data-k="note" value="${esc(l.note)}"></td>
       <td class="ref" data-ref="${i}" data-label="ราคาอ้างอิง (จากประวัติ PO)">${refHtml(l)}</td>
       <td><button class="del" data-del="${i}" title="ลบรายการ">×</button></td>
@@ -476,6 +483,51 @@ const saveNow = () => { if (!validatePR()) return; const no = commitPR(); toast(
 $('#btnSave').onclick = saveNow;
 $('#mbSave').onclick = saveNow;
 document.querySelector('[data-f="orderDate"]').addEventListener('input', refreshNo);
+
+/* ---------- dropdown panel (solid background, sits above the table) for inputs with data-combo="<datalist id>" ---------- */
+const combo = document.createElement('div');
+combo.id = 'combo'; combo.className = 'combo'; combo.style.display = 'none';
+document.body.appendChild(combo);
+let comboInput = null;
+function placeCombo() {
+  if (!comboInput) return;
+  const r = comboInput.getBoundingClientRect();
+  if (r.bottom < 0 || r.top > innerHeight) { closeCombo(); return; }
+  const below = innerHeight - r.bottom, above = r.top;
+  combo.style.left = Math.max(8, r.left) + 'px';
+  combo.style.width = Math.min(r.width, innerWidth - 16) + 'px';
+  if (below >= 180 || below >= above) { combo.style.top = (r.bottom + 4) + 'px'; combo.style.bottom = 'auto'; combo.style.maxHeight = Math.min(360, below - 12) + 'px'; }
+  else { combo.style.top = 'auto'; combo.style.bottom = (innerHeight - r.top + 4) + 'px'; combo.style.maxHeight = Math.min(360, above - 12) + 'px'; }
+}
+function openCombo(inp) {
+  const dl = document.getElementById(inp.dataset.combo);
+  if (!dl) return;
+  comboInput = inp;
+  const q = inp.value.trim().toLowerCase();
+  const items = [...dl.options].map(o => o.value).filter(v => !q || v.toLowerCase().includes(q)).slice(0, 200);
+  combo.innerHTML = items.length ? items.map(v => `<div data-v="${esc(v)}">${esc(v)}</div>`).join('')
+    : '<div class="empty">ไม่มีในตัวเลือก (ใช้ข้อความที่พิมพ์ได้เลย)</div>';
+  combo.style.display = 'block';
+  placeCombo();
+}
+function closeCombo() { combo.style.display = 'none'; comboInput = null; }
+const isComboInput = el => !!(el && el.dataset && el.dataset.combo);
+document.addEventListener('focusin', e => { if (isComboInput(e.target)) openCombo(e.target); });
+document.addEventListener('click', e => { if (isComboInput(e.target)) openCombo(e.target); });
+document.addEventListener('input', e => { if (e.target === comboInput) openCombo(comboInput); });
+document.addEventListener('focusout', e => { if (e.target === comboInput) setTimeout(() => { if (document.activeElement !== comboInput) closeCombo(); }, 0); });
+document.addEventListener('mousedown', e => {
+  const item = e.target.closest('#combo [data-v]');
+  if (item && comboInput) {
+    e.preventDefault();                       // keep focus in the input
+    comboInput.value = item.dataset.v;
+    comboInput.dispatchEvent(new Event('input', { bubbles: true }));
+    closeCombo();
+  } else if (!e.target.closest('#combo') && !isComboInput(e.target)) closeCombo();
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' || (e.key === 'Enter' && e.target === comboInput)) closeCombo(); });
+window.addEventListener('scroll', () => { if (comboInput) placeCombo(); }, true);
+window.addEventListener('resize', placeCombo);
 $('#showPrice').addEventListener('change', e => { pr.showPrice = e.target.checked; save(); });
 document.querySelectorAll('[data-f]').forEach(el => el.addEventListener('input', e => { pr[el.dataset.f] = el.value; save(); }));
 document.querySelectorAll('input[name=recv]').forEach(r => r.addEventListener('change', e => { pr.recv = e.target.value; save(); }));
