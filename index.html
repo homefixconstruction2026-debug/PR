@@ -45,6 +45,13 @@
   .combo div:active { background:#eaf3fc; }
   .combo div.empty { color:#667085; font-style:italic; cursor:default; }
 
+  /* ---------- split-from-text preview ---------- */
+  .splitlist { max-height:45vh; overflow:auto; margin:8px 0; display:flex; flex-direction:column; gap:8px; }
+  .sprow { display:grid; grid-template-columns:minmax(0,1fr) 72px 72px 36px; grid-template-areas:"n n n d" "q u . ." "s s s s"; gap:6px; padding:8px; border:1px solid var(--line); border-radius:10px; background:#fbfcfd; }
+  .sprow .sn { grid-area:n; } .sprow .sdel { grid-area:d; } .sprow .sq { grid-area:q; } .sprow .su { grid-area:u; } .sprow .ss { grid-area:s; }
+  .sprow .inp { padding:6px 8px; }
+  .sprow .sdel.del { font-size:20px; padding:0; }
+
   /* ---------- PR number, history dialog ---------- */
   .card-head { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
   .card-head h2 { margin:0; }
@@ -145,7 +152,7 @@
 
       <div class="lbl">วันที่ต้องการของ</div>
       <div><input class="inp" type="date" data-f="requiredDate"></div>
-      <div class="lbl">งวดงาน</div>
+      <div class="lbl">หมวดงาน</div>
       <div><input class="inp" data-f="alloc" data-combo="allocList" autocomplete="off" placeholder="เลือกหรือพิมพ์เอง"></div>
 
       <div class="lbl">ผู้รับของ</div>
@@ -180,6 +187,7 @@
     </div>
     <div class="bar">
       <button class="btn small" id="btnAdd">+ เพิ่มรายการ</button>
+      <button class="btn small" id="btnSplit">แยกรายการจากข้อความ</button>
       <label class="chk"><input type="checkbox" id="showPrice"> ใส่ราคาอ้างอิงในไฟล์ที่ส่งออก (ปกติไม่ใส่ เพราะจัดซื้อเป็นคนหาราคา)</label>
     </div>
     <div class="note">ราคาอ้างอิงดึงจากประวัติรายการ PO พฤศจิกายน 2569 เท่านั้น เลือกโครงการเดียวกันก่อน ถ้าไม่มีจะใช้ทุกโครงการ และเป็นเพียงข้อมูลประกอบ ไม่ใช่ราคาที่ต้องใช้จริง</div>
@@ -222,6 +230,24 @@
       <button class="btn primary" id="histClose">ปิด</button>
     </div>
     <div class="sub">ข้อมูลเก็บในเบราว์เซอร์ของเครื่องนี้ ถ้าใช้หลายเครื่อง ให้สำรองจากเครื่องหนึ่งแล้วนำเข้าอีกเครื่อง</div>
+  </div>
+</dialog>
+
+<dialog id="splitDlg" class="wide">
+  <div class="dlg">
+    <h3>แยกรายการจากข้อความ</h3>
+    <div class="sub">วางข้อความจากไลน์ 1 บรรทัดต่อ 1 รายการ เช่น<br>ปูนอินทรีย์ทอง 100 ถุง ด่วน<br>ลวดผูกเหล็ก 2 ม้วน<br>หรือคั่นคอลัมน์ด้วย | ตามลำดับ วัสดุ | รายละเอียด | จำนวน | หน่วย</div>
+    <textarea class="inp" id="splitText" rows="6" placeholder="วางข้อความที่นี่"></textarea>
+    <div class="histfoot"><button class="btn" id="splitParse">แยกรายการ</button></div>
+    <div id="splitPreview" class="splitlist"></div>
+    <div class="histfoot">
+      <label class="sub"><input type="radio" name="splitMode" value="append" checked> เพิ่มต่อท้ายรายการเดิม</label>
+      <label class="sub"><input type="radio" name="splitMode" value="replace"> แทนที่รายการเดิมทั้งหมด</label>
+    </div>
+    <div class="histfoot">
+      <button class="btn" id="splitCancel">ยกเลิก</button>
+      <button class="btn primary" id="splitApply">ใส่ในตาราง</button>
+    </div>
   </div>
 </dialog>
 
@@ -528,6 +554,68 @@ document.addEventListener('mousedown', e => {
 document.addEventListener('keydown', e => { if (e.key === 'Escape' || (e.key === 'Enter' && e.target === comboInput)) closeCombo(); });
 window.addEventListener('scroll', () => { if (comboInput) placeCombo(); }, true);
 window.addEventListener('resize', placeCombo);
+
+/* ---------- split a pasted message (e.g. from LINE) into item rows ---------- */
+const UNIT_LIST = [...new Set([...UNIT_DEFAULTS, ...RAW.pos.flatMap(p => p.lines.map(l => (l.unit || '').trim()))])]
+  .filter(Boolean).sort((a, b) => b.length - a.length);
+const UNIT_RE = new RegExp('(\\d+(?:\\.\\d+)?)\\s*(' + UNIT_LIST.map(u => u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')(?![ก-๙A-Za-z.])', 'g');
+const tidy = s => s.replace(/^[\s\-:,;]+|[\s\-:,;]+$/g, '').replace(/^หมายเหตุ[:\s]*/, '');
+function parseLine(raw) {
+  if (!raw.trim()) return null;
+  if (/\t|\|/.test(raw)) {                       // explicit columns: วัสดุ | รายละเอียด | จำนวน | หน่วย
+    const c = raw.split(/\t|\|/).map(x => x.trim());
+    let name = c[0], note = '', qty = 1, unit = '';
+    if (c.length >= 4) { note = c[1]; qty = c[2]; unit = c[3]; }
+    else if (c.length === 3) { qty = c[1]; unit = c[2]; }
+    else if (c.length === 2) { qty = c[1]; }
+    return { name, note, qty: Number(String(qty).replace(/[^\d.]/g, '')) || 1, unit };
+  }
+  const s = raw.replace(/\s+/g, ' ').trim();
+  let name = s, note = '', qty = 1, unit = '';
+  let last = null, m;
+  UNIT_RE.lastIndex = 0;
+  while ((m = UNIT_RE.exec(s))) last = m;       // last "number + known unit" in the line
+  if (last) {
+    name = s.slice(0, last.index); qty = last[1]; unit = last[2]; note = s.slice(last.index + last[0].length);
+  } else {
+    const nums = [...s.matchAll(/(?:^|\s)(\d+(?:\.\d+)?)(?=\s|$)/g)];
+    const n = nums[nums.length - 1];
+    if (n) { name = s.slice(0, n.index); qty = n[1]; note = s.slice(n.index + n[0].length); }
+  }
+  return { name: tidy(name), note: tidy(note), qty: Number(qty) || 1, unit };
+}
+function splitText(text) { return text.split(/\r?\n/).map(parseLine).filter(r => r && r.name); }
+function openSplit() { $('#splitText').value = ''; $('#splitPreview').innerHTML = ''; $('#splitDlg').showModal(); $('#splitText').focus(); }
+function renderSplitPreview() {
+  const rows = splitText($('#splitText').value);
+  if (!rows.length) { toast('ยังไม่มีข้อความที่แยกได้'); $('#splitPreview').innerHTML = ''; return; }
+  $('#splitPreview').innerHTML = rows.map(r => `
+    <div class="sprow">
+      <input class="inp sn" data-sk="name" value="${esc(r.name)}" placeholder="วัสดุ">
+      <button class="del sdel" title="ลบแถวนี้" type="button">×</button>
+      <input class="inp sq" type="number" inputmode="decimal" step="any" min="0" data-sk="qty" value="${r.qty}">
+      <input class="inp su" data-sk="unit" value="${esc(r.unit)}" placeholder="หน่วย">
+      <input class="inp ss" data-sk="note" value="${esc(r.note)}" placeholder="รายละเอียด / หมายเหตุ">
+    </div>`).join('') + `<div class="sub">แยกได้ ${rows.length} รายการ · แก้ไขหรือลบแถวได้ก่อนใส่ในตาราง</div>`;
+}
+$('#btnSplit').onclick = openSplit;
+$('#splitParse').onclick = renderSplitPreview;
+$('#splitPreview').addEventListener('click', e => { const b = e.target.closest('.sdel'); if (b) b.closest('.sprow').remove(); });
+$('#splitCancel').onclick = () => $('#splitDlg').close();
+$('#splitApply').onclick = () => {
+  const rows = [...document.querySelectorAll('#splitPreview .sprow')].map(row => ({
+    name: row.querySelector('[data-sk="name"]').value.trim(),
+    note: row.querySelector('[data-sk="note"]').value.trim(),
+    qty: Number(row.querySelector('[data-sk="qty"]').value) || 1,
+    unit: row.querySelector('[data-sk="unit"]').value.trim(),
+  })).filter(r => r.name);
+  if (!rows.length) { toast('ไม่มีรายการให้ใส่'); return; }
+  const replace = document.querySelector('input[name="splitMode"]:checked').value === 'replace';
+  pr.lines = replace ? rows : pr.lines.filter(l => l.name.trim()).concat(rows);
+  if (!pr.lines.length) pr.lines = [{ name: '', qty: 1, unit: '', note: '' }];
+  save(); renderAll(); $('#splitDlg').close();
+  toast(`ใส่ ${rows.length} รายการในตารางแล้ว`);
+};
 $('#showPrice').addEventListener('change', e => { pr.showPrice = e.target.checked; save(); });
 document.querySelectorAll('[data-f]').forEach(el => el.addEventListener('input', e => { pr[el.dataset.f] = el.value; save(); }));
 document.querySelectorAll('input[name=recv]').forEach(r => r.addEventListener('change', e => { pr.recv = e.target.value; save(); }));
@@ -574,7 +662,7 @@ function applyTemplate(ws) {
   TPL.cells.forEach(c => {
     const cell = ws.getCell(c.addr);
     let v = c.value;
-    if (typeof v === 'string') v = v.replace('จำดัด', 'จำกัด'); // fix typo in the company name
+    if (typeof v === 'string') v = v.replace('จำดัด', 'จำกัด').replace('งวดงาน', 'หมวดงาน'); // typo in company name; label renamed
     if (v !== null && v !== undefined && v !== '') cell.value = v;
     const f = c.font || {};
     cell.font = { name: f.name || 'Calibri', size: f.size || 11, bold: !!f.bold, italic: !!f.italic };
@@ -589,11 +677,14 @@ function applyTemplate(ws) {
     if (c.numFmt) cell.numFmt = c.numFmt;
   });
   // title stops short of the logo at the top-right; both title rows get room for the logo
-  TPL.merges.forEach(m => ws.mergeCells(m === 'A1:F1' || m === 'A24:F24' ? m.replace('F', 'E') : m));
+  TPL.merges.forEach(m => ws.mergeCells(m === 'A1:F1' || m === 'A24:F24' ? m.replace('F', 'D') : m));
   ws.getRow(1).height = 62; ws.getRow(24).height = 62;
   ws.pageSetup = { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 1 };
   ws.pageSetup.printArea = 'A1:F45';
 }
+
+// item text on the form: name, with the detail in brackets when there is one
+const itemLabel = l => (l.note && l.note.trim() ? `${l.name.trim()} (${l.note.trim()})` : l.name.trim());
 
 // writes one form (the top copy at row 1 or the bottom copy at row 24)
 function fillForm(ws, off, pr, chunk, pageNo, pageTotal, withPrice) {
@@ -609,7 +700,7 @@ function fillForm(ws, off, pr, chunk, pageNo, pageTotal, withPrice) {
     const r = 6 + i + off;
     const l = chunk[i];
     if (l) {
-      put(`B${r}`, l.name);
+      put(`B${r}`, itemLabel(l));
       put(`C${r}`, Number(l.qty) || 0);
       put(`D${r}`, l.unit || '');
       ['C', 'D'].forEach(col => { ws.getCell(`${col}${r}`).alignment = { horizontal: 'center', vertical: 'middle' }; });
@@ -625,8 +716,13 @@ function fillForm(ws, off, pr, chunk, pageNo, pageTotal, withPrice) {
   const remark = [];
   if (pageTotal > 1) remark.push(`หน้า ${pageNo}/${pageTotal}`);
   if (pr.remark) remark.push(pr.remark);
-  put(`B${16 + off}`, remark.join('   '));
-  put(`B${17 + off}`, pr.prNo ? `เลขที่ PR: ${pr.prNo}` : '');
+  put(`B${16 + off}`, 'หมายเหตุ  ' + remark.join('   '));
+  put(`B${17 + off}`, 'รายละเอียดงาน  ');             // left blank for details written by hand
+  // PR number sits top-right, beside the logo
+  put(`E${1 + off}`, pr.prNo ? `เลขที่ PR\n${pr.prNo}` : '');
+  const prCell = ws.getCell(`E${1 + off}`);
+  prCell.alignment = { horizontal: 'right', vertical: 'middle', wrapText: true };
+  prCell.font = { name: 'Angsana New', size: 11, bold: true };
   put(`B${20 + off}`, (pr.recv === 'ไปรับเอง' ? '☑ ' : '☐ ') + 'ไปรับเอง    ผู้รับ......................................................................................................');
   put(`B${21 + off}`, (pr.recv === 'ร้านจัดส่ง' ? '☑ ' : '☐ ') + 'ร้านจัดส่ง   เที่ยวส่ง.................................................................................................');
 }
@@ -680,7 +776,7 @@ async function buildPngBlob() {
   const colX = [M]; cols.forEach((w, i) => colX.push(colX[i] + w));
   const rowsData = lines.map((l, i) => {
     const ref = withPrice ? refPrice(l.name, pr.project) : null;
-    return [String(i + 1), l.name, String(Number(l.qty) || 0), l.unit || '',
+    return [String(i + 1), itemLabel(l), String(Number(l.qty) || 0), l.unit || '',
       ref ? money(ref.avg) : '', ref ? money(ref.avg * Number(l.qty || 0)) : ''];
   });
   const c = document.createElement('canvas');
@@ -721,12 +817,13 @@ async function buildPngBlob() {
   let y = M;
   text('ฟอร์มสั่งซื้อของ บริษัท โฮมฟิกส์ คอนสตรัคชั่น จำกัด', (M + W - M - LOGO - 10) / 2, y + 18, { bold: true, size: 24, align: 'center', max: FULL - LOGO - 10 });
   if (logo.complete && logo.naturalWidth) ctx.drawImage(logo, W - M - LOGO, M - 4, LOGO, LOGO);
+  if (pr.prNo) text('เลขที่ PR ' + pr.prNo, W - M, M + LOGO + 14, { bold: true, size: 16, align: 'right', max: 220 });
   y += 44;
   const hdr = [
     ['ไซต์งาน', pr.project || '', 'วันที่สั่ง', thDate(pr.orderDate)],
     ['วิศวกร', pr.requester || '', 'วันที่ต้องการ', thDate(pr.requiredDate) || '-'],
-    ['ผู้รับของ', pr.receiver || '', 'งวดงาน', pr.alloc || ''],
-    ['เลขที่ PR', pr.prNo || '-', '', ''],
+    ['ผู้รับของ', pr.receiver || '', 'หมวดงาน', pr.alloc || ''],
+    ['การรับของ', pr.recv || 'ยังไม่ระบุ', '', ''],
   ];
   hdr.forEach(r => {
     text(r[0], M + 6, y + 17, { bold: true, max: 90 });
@@ -757,8 +854,8 @@ async function buildPngBlob() {
   // footer
   y += 16;
   const remark = (pr.remark ? pr.remark : '') + (pr.prNo ? '' : '');
-  text('REMARK  ' + remark, M, y + 14, { max: FULL }); y += 30;
-  text('รายละเอียดงาน  ' + (pr.prNo ? 'เลขที่ PR: ' + pr.prNo : ''), M, y + 14, { max: FULL }); y += 30;
+  text('หมายเหตุ  ' + remark, M, y + 14, { max: FULL }); y += 30;
+  text('รายละเอียดงาน  ', M, y + 14, { max: FULL }); y += 30;
   text((pr.recv === 'ไปรับเอง' ? '☑ ' : '☐ ') + 'ไปรับเอง    ผู้รับ ....................................', M, y + 14, { max: FULL }); y += 30;
   text((pr.recv === 'ร้านจัดส่ง' ? '☑ ' : '☐ ') + 'ร้านจัดส่ง   เที่ยวส่ง ..............................', M, y + 14, { max: FULL }); y += 40;
   text('ผู้ขอ ..............................................', M, y + 14, { max: 420 });
