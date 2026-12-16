@@ -225,11 +225,9 @@
     <div id="histList" class="histlist"></div>
     <div class="histfoot">
       <button class="btn" id="dbExport">สำรองฐานข้อมูล (.json)</button>
-      <button class="btn" id="dbImportBtn">นำเข้า (.json)</button>
-      <input type="file" id="dbImport" accept=".json,application/json" hidden>
       <button class="btn primary" id="histClose">ปิด</button>
     </div>
-    <div class="sub">ข้อมูลเก็บในเบราว์เซอร์ของเครื่องนี้ ถ้าใช้หลายเครื่อง ให้สำรองจากเครื่องหนึ่งแล้วนำเข้าอีกเครื่อง</div>
+    <div class="sub" id="histMode"></div>
   </div>
 </dialog>
 
@@ -407,108 +405,128 @@ function renderAll() { renderHeader(); renderLines(); updateStat(); }
 
 /* ---------- events ---------- */
 $('#project').addEventListener('change', e => { pr.project = e.target.value; save(); pr.lines.forEach((l, i) => { const c = document.querySelector(`[data-ref="${i}"]`); if (c) c.innerHTML = refHtml(l); }); });
-/* ---------- PR numbers HF-YYYYMM0001 (YYYY = Buddhist year) and the saved-PR database (this browser) ---------- */
+/* ---------- PR numbers HF-YYYYMM0001 and the shared PR history ----------
+   DB_URL = Web App link of the shared history (Google Sheet + Apps Script, see the setup guide).
+   Empty DB_URL = test mode: history is kept only in this browser. */
+const DB_URL = 'https://script.google.com/macros/s/AKfycbyVX9SXw9hpbE2FVAb2_Bk8SNJltE0lfTl2bfA8UZ82_I8qjS-WA9JAiWqUB-52-JB1/exec';
 const DBK = 'pr-db-v1';
-function loadDB() {
-  try { const d = JSON.parse(localStorage.getItem(DBK)); if (d && Array.isArray(d.docs)) return { counters: d.counters || {}, docs: d.docs }; } catch (e) {}
-  return { counters: {}, docs: [] };
-}
-function saveDB(db) {
-  try { localStorage.setItem(DBK, JSON.stringify(db)); } catch (e) { toast('บันทึกฐานข้อมูลในเครื่องไม่ได้ (พื้นที่เต็มหรือปิดการเก็บข้อมูล)'); }
-}
 function localIso(d) { const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; }
 function docPrefix(dateIso) {
   const s = /^\d{4}-\d{2}-\d{2}$/.test(dateIso || '') ? dateIso : localIso(new Date());
   return `HF-${Number(s.slice(0, 4)) + 543}${s.slice(5, 7)}`;
 }
+function loadDB() {                      // test mode only
+  try { const d = JSON.parse(localStorage.getItem(DBK)); if (d && Array.isArray(d.docs)) return { counters: d.counters || {}, docs: d.docs }; } catch (e) {}
+  return { counters: {}, docs: [] };
+}
+function saveDB(db) { try { localStorage.setItem(DBK, JSON.stringify(db)); } catch (e) { toast('บันทึกในเครื่องไม่ได้ (พื้นที่เต็มหรือปิดการเก็บข้อมูล)'); } }
 function lastSeq(db, prefix) {
   let m = db.counters[prefix] || 0;
   db.docs.forEach(d => { if (d.no.startsWith(prefix)) m = Math.max(m, Number(d.no.slice(prefix.length)) || 0); });
   return m;
 }
+async function dbCall(action, data) {
+  if (!DB_URL) throw new Error('ยังไม่ได้ตั้งค่าฐานข้อมูลกลาง');
+  let r;
+  try { r = await fetch(DB_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action, ...data }) }); }
+  catch (e) { throw new Error('เชื่อมฐานข้อมูลกลางไม่ได้ ตรวจอินเทอร์เน็ตแล้วลองใหม่'); }
+  let j;
+  try { j = await r.json(); } catch (e) { throw new Error('ฐานข้อมูลกลางตอบกลับไม่ถูกต้อง ตรวจการตั้งค่า Web App'); }
+  if (!j.ok) throw new Error(j.error || 'ฐานข้อมูลกลางผิดพลาด');
+  return j;
+}
 function refreshNo() {
   const el = $('#prNo');
   if (pr.prNo) { el.value = pr.prNo; el.classList.remove('pending'); return; }
-  const p = docPrefix(pr.orderDate);
-  el.value = 'ออกเลขเมื่อบันทึก · ถัดไป ' + p + String(lastSeq(loadDB(), p) + 1).padStart(4, '0');
   el.classList.add('pending');
+  if (DB_URL) { el.value = 'ออกเลขอัตโนมัติเมื่อบันทึก/ส่งออก'; return; }
+  const p = docPrefix(pr.orderDate);
+  el.value = 'ออกเลขเมื่อบันทึก · ถัดไป ' + p + String(lastSeq(loadDB(), p) + 1).padStart(4, '0') + ' (ทดสอบ)';
 }
-function commitPR() {
-  const db = loadDB();
-  if (!pr.prNo) {
-    const p = docPrefix(pr.orderDate);
-    const seq = lastSeq(db, p) + 1;
-    db.counters[p] = seq;
-    pr.prNo = p + String(seq).padStart(4, '0');
+// every save or export gets a new number and a new history entry; the number is assigned on the server when shared
+async function commitPR() {
+  const prefix = docPrefix(pr.orderDate);
+  const snap = JSON.parse(JSON.stringify(pr));
+  let no;
+  if (DB_URL) {
+    no = (await dbCall('create', { prefix, pr: snap, savedAt: new Date().toISOString() })).no;
+  } else {
+    const db = loadDB();
+    const seq = lastSeq(db, prefix) + 1;
+    db.counters[prefix] = seq;
+    no = prefix + String(seq).padStart(4, '0');
+    db.docs.push({ no, savedAt: new Date().toISOString(), pr: snap });
+    saveDB(db);
   }
-  db.docs = db.docs.filter(d => d.no !== pr.prNo);
-  db.docs.push({ no: pr.prNo, savedAt: new Date().toISOString(), pr: JSON.parse(JSON.stringify(pr)) });
-  saveDB(db); save(); renderHeader();
-  return pr.prNo;
+  pr.prNo = no; save(); renderHeader();
+  return no;
 }
-function openHistory() { $('#histQ').value = ''; renderHistory(); $('#histDlg').showModal(); }
+// after a save/export the form is free for the next document
+function finishDoc() { pr.prNo = ''; save(); refreshNo(); }
+
+let histCache = [];
+async function openHistory() { $('#histQ').value = ''; $('#histDlg').showModal(); await loadHistory(); }
+async function loadHistory() {
+  $('#histList').innerHTML = '<div class="sub" style="padding:14px">กำลังโหลด...</div>';
+  try {
+    const docs = DB_URL ? (await dbCall('list', {})).docs : loadDB().docs;
+    histCache = docs.slice().sort((a, b) => b.no.localeCompare(a.no));
+    renderHistory();
+  } catch (e) { $('#histList').innerHTML = `<div class="sub" style="padding:14px">${esc(e.message)}</div>`; }
+}
 function renderHistory() {
   const q = $('#histQ').value.trim().toLowerCase();
-  const db = loadDB();
-  const rows = db.docs.slice().sort((a, b) => b.no.localeCompare(a.no))
-    .filter(d => !q || [d.no, d.pr.project, d.pr.requester, d.pr.receiver, ...d.pr.lines.map(l => l.name)].join(' ').toLowerCase().includes(q));
-  $('#histCount').textContent = `${db.docs.length} ใบ`;
+  const rows = histCache.filter(d => !q || [d.no, d.pr.project, d.pr.requester, d.pr.receiver, ...d.pr.lines.map(l => l.name)].join(' ').toLowerCase().includes(q));
+  $('#histCount').textContent = `${histCache.length} ใบ`;
+  $('#histMode').textContent = DB_URL ? 'ฐานข้อมูลกลาง: ทุกคนเห็นรายการชุดเดียวกัน' : 'โหมดทดสอบ: เก็บเฉพาะในเบราว์เซอร์นี้ ยังไม่ได้เชื่อมฐานข้อมูลกลาง';
   $('#histList').innerHTML = rows.length ? rows.map(d => `
     <div class="hrow">
       <div class="hinfo"><b>${esc(d.no)}</b> · ${esc(d.pr.project || '-')}
         <div class="sub">${esc(d.pr.requester || '-')} · สั่ง ${esc(thDate(d.pr.orderDate))} · ${d.pr.lines.filter(l => l.name.trim()).length} รายการ</div></div>
       <div class="hbtns">
         <button class="btn" data-hact="open" data-no="${esc(d.no)}">เปิดใช้ต่อ</button>
-        <button class="btn" data-hact="copy" data-no="${esc(d.no)}">คัดลอกเป็นใบใหม่</button>
         <button class="btn danger" data-hact="del" data-no="${esc(d.no)}">ลบ</button>
       </div></div>`).join('') : '<div class="sub" style="padding:14px">ยังไม่มีใบที่บันทึกไว้</div>';
 }
 $('#histQ').addEventListener('input', renderHistory);
-$('#histList').addEventListener('click', e => {
+$('#histList').addEventListener('click', async e => {
   const b = e.target.closest('[data-hact]'); if (!b) return;
-  const db = loadDB(); const d = db.docs.find(x => x.no === b.dataset.no); if (!d) return;
+  const d = histCache.find(x => x.no === b.dataset.no); if (!d) return;
   if (b.dataset.hact === 'del') {
     if (!confirm(`ลบใบ ${d.no} ออกจากประวัติ?\n(เลขนี้จะไม่ถูกนำกลับมาใช้ซ้ำ)`)) return;
-    db.docs = db.docs.filter(x => x !== d); saveDB(db); renderHistory(); toast('ลบแล้ว'); return;
+    try {
+      if (DB_URL) await dbCall('delete', { no: d.no });
+      else { const db = loadDB(); db.docs = db.docs.filter(x => x.no !== d.no); saveDB(db); }
+      histCache = histCache.filter(x => x.no !== d.no); renderHistory(); toast('ลบแล้ว');
+    } catch (err) { toast(err.message); }
+    return;
   }
   pr = JSON.parse(JSON.stringify(d.pr));
-  if (b.dataset.hact === 'copy') pr.prNo = '';
+  pr.prNo = '';                                  // saving this again makes a new number
   if (!pr.lines || !pr.lines.length) pr.lines = [{ name: '', qty: 1, unit: '', note: '' }];
   save(); renderAll(); $('#histDlg').close();
-  toast(b.dataset.hact === 'copy' ? 'คัดลอกเป็นใบใหม่แล้ว จะออกเลขเมื่อบันทึก' : `เปิดใบ ${d.no} แล้ว`);
+  toast(`เปิดใบ ${d.no} แล้ว บันทึกหรือส่งออกจะได้เลขใหม่`);
 });
 $('#dbExport').onclick = () => {
-  const db = loadDB();
-  const blob = new Blob([JSON.stringify({ format: 'home-fix-pr-db', version: 1, exportedAt: new Date().toISOString(), ...db }, null, 2)], { type: 'application/json' });
+  if (!histCache.length) { toast('ยังไม่มีข้อมูลให้สำรอง'); return; }
+  const blob = new Blob([JSON.stringify({ format: 'home-fix-pr-db', version: 2, exportedAt: new Date().toISOString(), docs: histCache }, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
-  const a = Object.assign(document.createElement('a'), { href: url, download: `HF-PR-database-${localIso(new Date())}.json` });
+  const a = Object.assign(document.createElement('a'), { href: url, download: `HF-PR-history-${localIso(new Date())}.json` });
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
-  toast('สำรองฐานข้อมูลแล้ว');
+  toast('สำรองประวัติเป็นไฟล์แล้ว');
 };
-$('#dbImportBtn').onclick = () => $('#dbImport').click();
-$('#dbImport').addEventListener('change', async e => {
-  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  try {
-    const d = JSON.parse(await f.text());
-    if (d.format !== 'home-fix-pr-db' || !Array.isArray(d.docs)) throw new Error('format');
-    const db = loadDB();
-    d.docs.forEach(nd => {
-      if (!nd.no || !nd.pr) return;
-      const old = db.docs.find(x => x.no === nd.no);
-      if (!old) db.docs.push(nd);
-      else if ((nd.savedAt || '') > (old.savedAt || '')) Object.assign(old, nd);
-    });
-    Object.entries(d.counters || {}).forEach(([p, s]) => { db.counters[p] = Math.max(db.counters[p] || 0, s); });
-    saveDB(db); renderHistory(); toast(`นำเข้าแล้ว รวม ${db.docs.length} ใบ`);
-  } catch (err) { toast('ไฟล์นำเข้าไม่ถูกต้อง'); }
-});
 $('#histClose').onclick = () => $('#histDlg').close();
 $('#btnHistory').onclick = openHistory;
 $('#mbHistory').onclick = openHistory;
-const saveNow = () => { if (!validatePR()) return; const no = commitPR(); toast(`บันทึกใบ ${no} แล้ว`); };
+const saveNow = async () => {
+  if (!validatePR()) return;
+  try { const no = await commitPR(); finishDoc(); toast(`บันทึกใบ ${no} ลงประวัติแล้ว`); }
+  catch (e) { toast(e.message); }
+};
 $('#btnSave').onclick = saveNow;
 $('#mbSave').onclick = saveNow;
 document.querySelector('[data-f="orderDate"]').addEventListener('input', refreshNo);
+
 
 /* ---------- dropdown panel (solid background, sits above the table) for inputs with data-combo="<datalist id>" ---------- */
 const combo = document.createElement('div');
@@ -739,7 +757,7 @@ async function buildXlsxBlob() {
   if (!lines) return null;
   if (!window.ExcelJS || !TPL) { toast('ตัวสร้างไฟล์ยังไม่พร้อม รีเฟรชหน้าแล้วลองใหม่'); return null; }
   const withPrice = !!pr.showPrice;
-  commitPR();  // every exported form gets its number and is kept in the history
+  await commitPR();  // every exported form gets its number and is kept in the history
   const chunks = [];
   for (let i = 0; i < lines.length; i += 10) chunks.push(lines.slice(i, i + 10));
   const wb = new ExcelJS.Workbook();
@@ -770,7 +788,7 @@ async function buildPngBlob() {
   const lines = validatePR();
   if (!lines) return null;
   const withPrice = !!pr.showPrice;
-  commitPR();  // every exported picture gets its number and is kept in the history
+  await commitPR();  // every exported picture gets its number and is kept in the history
   const S = 2, W = 1000, M = 40;
   const cols = [60, 340, 100, 100, 110, 210];           // ลำดับ, รายการ, จำนวน, หน่วย, ราคา/หน่วย, จำนวนเงิน (sum = W - 2M)
   const colX = [M]; cols.forEach((w, i) => colX.push(colX[i] + w));
@@ -902,10 +920,10 @@ async function runExport() {
   try {
     if (fmt === 'png') {
       const blob = await buildPngBlob();
-      if (blob) await deliver(blob, baseFileName() + '.png', 'image/png', chan);
+      if (blob) { await deliver(blob, baseFileName() + '.png', 'image/png', chan); finishDoc(); }
     } else {
       const blob = await buildXlsxBlob();
-      if (blob) await deliver(blob, baseFileName() + '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', chan);
+      if (blob) { await deliver(blob, baseFileName() + '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', chan); finishDoc(); }
     }
     $('#exportDlg').close();
   } catch (e) { toast('ส่งออกไม่สำเร็จ: ' + e.message); }
